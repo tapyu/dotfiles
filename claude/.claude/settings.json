@@ -1,4 +1,9 @@
 {
+  "permissions": {
+    "allow": [
+      "mcp__claude-in-chrome__*"
+    ]
+  },
   "enabledPlugins": {
     "academic-research-skills@academic-research-skills": true
   },
@@ -18,16 +23,11 @@
       "effortLevel": "medium"
     }
   },
-  "theme": "dark",
-  "agentPushNotifEnabled": true,
-  "voiceEnabled": true,
   "voice": {
     "enabled": true,
     "mode": "hold"
   },
-  "permissions": {
-    "allow": [
-      "mcp__claude-in-chrome__*"
-    ]
-  }
+  "theme": "dark",
+  "agentPushNotifEnabled": true,
+  "voiceEnabled": true
 }

@@ -1,0 +1,144 @@
+#!/bin/sh
+# qrlogo - make a QR code (PNG) for a link, optionally with a logo in the middle.
+#
+# Needs: qrencode; ImageMagick (only with --logo); curl (only for a logo given as a URL).
+# Optional: zbarimg (zbar-tools), used to check that the result still scans.
+
+set -eu
+
+usage() {
+    cat <<'EOF'
+Usage: qrlogo [options] LINK
+
+Make a QR code (PNG) for LINK, optionally with a logo in the middle.
+
+Options:
+  -l, --logo FILE|URL   Image to put in the center (local file or http(s) link)
+  -o, --output FILE     Output file (default: qr.png)
+  -h, --help            Show this help
+
+Examples:
+  qrlogo https://example.com
+  qrlogo -l logo.png -o site.png https://example.com
+  qrlogo --logo=https://example.com/logo.png https://example.com
+EOF
+}
+
+die() {
+    printf 'qrlogo: %s\n' "$*" >&2
+    exit 1
+}
+
+logo=""
+output="qr.png"
+text=""
+
+# ---- Parse arguments ----------------------------------------------------------
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0 ;;
+        -l|--logo)
+            [ $# -ge 2 ] || die "option $1 needs a file or URL"
+            logo=$2
+            shift 2 ;;
+        --logo=*)
+            logo=${1#*=}
+            [ -n "$logo" ] || die "option --logo needs a file or URL"
+            shift ;;
+        -o|--output)
+            [ $# -ge 2 ] || die "option $1 needs a file name"
+            output=$2
+            shift 2 ;;
+        --output=*)
+            output=${1#*=}
+            [ -n "$output" ] || die "option --output needs a file name"
+            shift ;;
+        --)
+            shift
+            break ;;
+        -*)
+            die "unknown option: $1 (see --help)" ;;
+        *)
+            [ -z "$text" ] || die "give only one link"
+            text=$1
+            shift ;;
+    esac
+done
+if [ $# -gt 0 ]; then
+    [ -z "$text" ] && [ $# -eq 1 ] || die "give only one link"
+    text=$1
+fi
+[ -n "$text" ] || { usage >&2; exit 1; }
+
+command -v qrencode >/dev/null 2>&1 ||
+    die "qrencode not found (Debian/Ubuntu: sudo apt install qrencode; macOS: brew install qrencode)"
+
+# ---- Check the result scans (only if zbarimg is installed) ---------------------
+check_scan() {
+    command -v zbarimg >/dev/null 2>&1 || return 0
+    decoded=$(zbarimg -q --raw "$output" 2>/dev/null || true)
+    if [ "$decoded" = "$text" ]; then
+        echo "Checked: the code scans correctly."
+    else
+        echo "qrlogo: warning: could not read the code back; try a smaller logo or test it with a phone" >&2
+    fi
+}
+
+# ---- No logo: plain QR code ----------------------------------------------------
+if [ -z "$logo" ]; then
+    qrencode -l M -s 20 -m 4 -o "$output" "$text"
+    echo "Saved $output"
+    check_scan
+    exit 0
+fi
+
+# ---- With logo -----------------------------------------------------------------
+if command -v magick >/dev/null 2>&1; then          # ImageMagick 7
+    im="magick"
+    identify="magick identify"
+elif command -v convert >/dev/null 2>&1 && command -v identify >/dev/null 2>&1; then   # ImageMagick 6
+    im="convert"
+    identify="identify"
+else
+    die "ImageMagick not found (Debian/Ubuntu: sudo apt install imagemagick; macOS: brew install imagemagick)"
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/qrlogo.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+case $logo in
+    http://*|https://*)
+        command -v curl >/dev/null 2>&1 || die "curl is needed to download the logo"
+        name=${logo%%[?#]*}         # drop ?query and #fragment
+        name=${name##*/}            # keep the file name (its extension helps ImageMagick)
+        [ -n "$name" ] || name=logo
+        logo_file="$tmp/$name"
+        curl -fsSL -o "$logo_file" "$logo" || die "could not download the logo: $logo"
+        ;;
+    *)
+        [ -f "$logo" ] || die "logo file not found: $logo"
+        logo_file=$logo
+        ;;
+esac
+
+# Highest error correction (H): about 30% of the code can be covered and still scan.
+qrencode -l H -s 20 -m 4 -o "$tmp/qr.png" "$text"
+
+# Logo side = 1/5 of the image width, plus a white border of 1/8 of that on each side.
+w=$($identify -format %w "$tmp/qr.png")
+l=$((w / 5))
+p=$((l / 8))
+
+# [0] takes the first frame/page (GIF, ICO, PDF); transparency is flattened onto white.
+$im -density 300 -background none "${logo_file}[0]" -resize "${l}x${l}" \
+    -background white -alpha remove -alpha off \
+    -gravity center -extent "$((l + 2 * p))x$((l + 2 * p))" "$tmp/logo.png" ||
+    die "could not read the logo image: $logo"
+
+$im "$tmp/qr.png" "$tmp/logo.png" -gravity center -composite "$output"
+
+echo "Saved $output"
+check_scan
